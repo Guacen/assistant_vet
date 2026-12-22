@@ -19,29 +19,110 @@ wf.add('Webhook POST Messages', 'n8n-nodes-base.webhook', 2,
   { httpMethod: 'POST', path: PATH, responseMode: 'onReceived', options: { rawBody: true } }, { p: [0, 3], webhookId: true });
 
 wf.add('Verify Signature & Parse', 'n8n-nodes-base.code', 2, code(async function () {
-  // Valida x-hub-signature-256 (HMAC-SHA256 con META_APP_SECRET) y aplana los mensajes.
-  // En desarrollo (DEV_SKIP_SIGNATURE=true) se omite la firma.
+  // Canal Meta: valida x-hub-signature-256 (HMAC-SHA256 con META_APP_SECRET) y aplana los mensajes.
+  // Canal Twilio (sandbox de pruebas): application/x-www-form-urlencoded con AccountSid/From/Body/MediaUrl0...;
+  //   valida X-Twilio-Signature (HMAC-SHA1 con TWILIO_AUTH_TOKEN) y lo normaliza al mismo formato interno.
+  // En desarrollo (DEV_SKIP_SIGNATURE=true) se omite la firma de ambos canales.
   // Requiere en n8n: NODE_FUNCTION_ALLOW_BUILTIN=crypto y N8N_BLOCK_ENV_ACCESS_IN_NODE=false
   const dev = $env.DEV_SKIP_SIGNATURE === 'true';
-  const secret = $env.META_APP_SECRET || '';
-  if (!dev && !secret) {
-    throw new Error('META_APP_SECRET no esta configurado en n8n (o usa DEV_SKIP_SIGNATURE=true solo en pruebas).');
-  }
+  const metaSecret = $env.META_APP_SECRET || '';
   const out = [];
   const items = $input.all();
+  const parseForm = (s) => {
+    const dec = (x) => { try { return decodeURIComponent(x.replace(/\+/g, ' ')); } catch (e) { return x; } };
+    const o = {};
+    for (const pair of String(s || '').split('&')) {
+      if (!pair) continue;
+      const k = pair.indexOf('=');
+      o[dec(k < 0 ? pair : pair.slice(0, k))] = k < 0 ? '' : dec(pair.slice(k + 1));
+    }
+    return o;
+  };
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
+    const headers = item.json.headers || {};
     let body = item.json.body;
     let raw = null;
     const hasBody = body && typeof body === 'object' && Object.keys(body).length > 0;
-    if (!dev || !hasBody) {
+
+    // ---------- Canal Twilio ----------
+    let form = null;
+    if (String(headers['content-type'] || '').toLowerCase().includes('application/x-www-form-urlencoded')) {
+      if (hasBody) form = body;
+      else {
+        try { raw = await this.helpers.getBinaryDataBuffer(i, 'data'); } catch (e) { raw = null; }
+        if (raw) form = parseForm(raw.toString('utf8'));
+      }
+    }
+    if (form && typeof form.AccountSid === 'string' && String(form.From || '').startsWith('whatsapp:') && (form.MessageSid || form.SmsMessageSid)) {
+      const sid = $env.TWILIO_ACCOUNT_SID || '';
+      const token = $env.TWILIO_AUTH_TOKEN || '';
+      if (!sid || (!dev && !token)) continue; // canal Twilio no configurado -> descartar
+      if (form.AccountSid !== sid) continue; // cuenta distinta a la configurada -> descartar
+      if (!dev) {
+        const crypto = require('crypto');
+        const url = $env.TWILIO_WEBHOOK_URL || item.json.webhookUrl || `https://${headers['x-forwarded-host'] || headers.host}/webhook/whatsapp-webhook`;
+        let data = url;
+        for (const k of Object.keys(form).sort()) {
+          for (const v of [].concat(form[k]).map(String).sort()) data += k + v;
+        }
+        const expected = crypto.createHmac('sha1', token).update(data, 'utf8').digest('base64');
+        const a = Buffer.from(String(headers['x-twilio-signature'] || ''));
+        const b = Buffer.from(expected);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) continue; // firma invalida -> descartar
+      }
+      // tenant: SOLO del numero destino (To) ya autenticado por la firma; nunca del texto del usuario
+      const toNum = String(form.To || '').replace(/^whatsapp:/, '');
+      const waId = String(form.WaId || String(form.From).replace(/^whatsapp:/, '')).replace(/\D/g, '');
+      const tw = {
+        channel: 'twilio',
+        phone_number_id: `twilio:${toNum}`,
+        wa_id: waId,
+        contact_name: form.ProfileName || '',
+        wamid: String(form.MessageSid || form.SmsMessageSid),
+        ts: String(Math.floor(Date.now() / 1000)),
+        type: 'text',
+        text: '',
+        media_id: '',
+        media_url: '',
+        mime: '',
+        caption: '',
+        dev_url: '',
+      };
+      if (!waId) continue;
+      const numMedia = parseInt(form.NumMedia || '0', 10) || 0;
+      const mediaMime = String(form.MediaContentType0 || '').split(';')[0].toLowerCase();
+      const bodyText = String(form.Body || '');
+      if (numMedia > 0 && form.MediaUrl0) {
+        if (mediaMime.startsWith('audio/')) {
+          tw.type = 'audio'; tw.media_url = form.MediaUrl0; tw.mime = mediaMime;
+        } else if (mediaMime.startsWith('image/')) {
+          tw.type = 'image'; tw.media_url = form.MediaUrl0; tw.mime = mediaMime; tw.caption = bodyText;
+        } else {
+          tw.text = `[El cliente envio un archivo tipo "${mediaMime || 'desconocido'}" que aun no se procesa] ${bodyText}`.trim();
+        }
+      } else if (form.Latitude && form.Longitude) {
+        tw.text = `[El cliente compartio una ubicacion: ${form.Latitude}, ${form.Longitude}] ${bodyText}`.trim();
+      } else {
+        tw.text = bodyText || String(form.ButtonText || '');
+        if (!tw.text.trim()) continue; // mensaje vacio
+      }
+      out.push({ json: tw });
+      continue;
+    }
+
+    // ---------- Canal Meta Cloud API ----------
+    if (!dev && !metaSecret) {
+      throw new Error('META_APP_SECRET no esta configurado en n8n (o usa DEV_SKIP_SIGNATURE=true solo en pruebas).');
+    }
+    if (!raw && (!dev || !hasBody)) {
       try { raw = await this.helpers.getBinaryDataBuffer(i, 'data'); } catch (e) { raw = null; }
     }
     if (!dev) {
       const crypto = require('crypto');
-      const header = String((item.json.headers || {})['x-hub-signature-256'] || '');
+      const header = String(headers['x-hub-signature-256'] || '');
       if (!raw) continue; // sin cuerpo crudo no se puede validar -> se descarta
-      const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(raw).digest('hex');
+      const expected = 'sha256=' + crypto.createHmac('sha256', metaSecret).update(raw).digest('hex');
       const a = Buffer.from(header);
       const b = Buffer.from(expected);
       if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) continue; // firma invalida -> descartar
@@ -57,6 +138,7 @@ wf.add('Verify Signature & Parse', 'n8n-nodes-base.code', 2, code(async function
         for (const m of v.messages) {
           const contact = (v.contacts || []).find((c) => c.wa_id === m.from) || {};
           const base = {
+            channel: 'meta',
             phone_number_id: String(phoneNumberId || ''),
             wa_id: m.from,
             contact_name: (contact.profile && contact.profile.name) || '',
@@ -65,6 +147,7 @@ wf.add('Verify Signature & Parse', 'n8n-nodes-base.code', 2, code(async function
             type: 'text',
             text: '',
             media_id: '',
+            media_url: '',
             mime: '',
             caption: '',
             dev_url: '',
@@ -88,7 +171,7 @@ wf.add('Verify Signature & Parse', 'n8n-nodes-base.code', 2, code(async function
     }
   }
   return out;
-}), { p: [1, 3], notes: 'Valida firma Meta (x-hub-signature-256) y aplana mensajes. Requiere NODE_FUNCTION_ALLOW_BUILTIN=crypto.' });
+}), { p: [1, 3], notes: 'Detecta canal: Meta (x-hub-signature-256, JSON) o Twilio sandbox (X-Twilio-Signature, form-urlencoded) y normaliza al formato interno. Requiere NODE_FUNCTION_ALLOW_BUILTIN=crypto.' });
 
 wf.add('Resolve Tenant & Dedup', 'n8n-nodes-base.postgres', 2.5, pgParams(`
 -- Identifica al aliado por phone_number_id y descarta reintentos de Meta (mismo wamid).
@@ -115,15 +198,22 @@ const fetchMedia = (kind) => code(async function () {
   const m = $input.item.json;
   const dev = $env.DEV_SKIP_SIGNATURE === 'true';
   const ver = $env.META_GRAPH_VERSION || 'v21.0';
-  let url; let headers = {};
+  let url; let headers = {}; let auth = null;
   if (dev && m.dev_url) {
     url = m.dev_url;
+  } else if (m.channel === 'twilio') {
+    // Solo se envian credenciales a hosts de Twilio (evita filtrar el token a una URL arbitraria)
+    if (!/^https:\/\/([a-z0-9-]+\.)*twilio\.com\//i.test(m.media_url || '')) throw new Error('URL de media Twilio no valida');
+    url = m.media_url;
+    auth = { username: $env.TWILIO_ACCOUNT_SID, password: $env.TWILIO_AUTH_TOKEN };
   } else {
     const auth = { Authorization: `Bearer ${$env.META_ACCESS_TOKEN}` };
     const meta = await this.helpers.httpRequest({ method: 'GET', url: `https://graph.facebook.com/${ver}/${m.media_id}`, headers: auth, json: true });
     url = meta.url; headers = auth;
   }
-  const res = await this.helpers.httpRequest({ method: 'GET', url, headers, encoding: 'arraybuffer', json: false });
+  const req = { method: 'GET', url, headers, encoding: 'arraybuffer', json: false };
+  if (auth) req.auth = auth;
+  const res = await this.helpers.httpRequest(req);
   const buf = Buffer.from(res);
   const mime = String(m.mime || '').split(';')[0] || '__DEFAULT_MIME__';
   const ext = { 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/amr': 'amr', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[mime] || '__DEFAULT_EXT__';
@@ -158,7 +248,7 @@ const withKind = (c, kind) => ({
     .replace(/__DEFAULT_EXT__/g, kind === 'audio' ? 'ogg' : 'jpg'),
 });
 
-wf.add('Fetch Audio', 'n8n-nodes-base.code', 2, withKind(fetchMedia('audio'), 'audio'), { p: [5, 2], notes: 'Descarga el audio desde Meta Graph API (media_id -> url -> binario).' });
+wf.add('Fetch Audio', 'n8n-nodes-base.code', 2, withKind(fetchMedia('audio'), 'audio'), { p: [5, 2], notes: 'Descarga el audio: Meta Graph API (media_id -> url -> binario) o Twilio (media_url con Basic Auth).' });
 wf.add('Transcribe Audio (LLM/STT)', 'n8n-nodes-base.httpRequest', 4.2, {
   method: 'POST',
   url: `={{ ${E.base} }}/audio/transcriptions`,
@@ -178,7 +268,7 @@ wf.add('Transcribe Audio (LLM/STT)', 'n8n-nodes-base.httpRequest', 4.2, {
 wf.link('Fetch Audio', 'Transcribe Audio (LLM/STT)');
 
 // ---- Imagen: descarga -> descripcion (vision)
-wf.add('Fetch Image', 'n8n-nodes-base.code', 2, withKind(fetchMedia('image'), 'image'), { p: [5, 4], notes: 'Descarga la imagen desde Meta y arma la peticion de vision.' });
+wf.add('Fetch Image', 'n8n-nodes-base.code', 2, withKind(fetchMedia('image'), 'image'), { p: [5, 4], notes: 'Descarga la imagen (Meta o Twilio) y arma la peticion de vision.' });
 wf.add('Describe Image (LLM Vision)', 'n8n-nodes-base.httpRequest', 4.2, llmChat('$json.vision_request'),
   { p: [6, 4], onError: 'continueRegularOutput', notes: 'PLACEHOLDER LLM: modelo de vision en LLM_VISION_MODEL.' });
 wf.link('Fetch Image', 'Describe Image (LLM Vision)');
@@ -199,6 +289,7 @@ wf.add('Normalize Message', 'n8n-nodes-base.code', 2, code(async function () {
   return {
     json: {
       tenant_id: ctx.tenant_id,
+      channel: ctx.channel || 'meta',
       phone_number_id: ctx.phone_number_id,
       wa_id: ctx.wa_id,
       contact_name: ctx.contact_name,
@@ -237,6 +328,7 @@ wf.add('Combine Messages', 'n8n-nodes-base.code', 2, code(async function () {
   return {
     json: {
       tenant_id: ctx.tenant_id,
+      channel: ctx.channel || 'meta',
       phone_number_id: ctx.phone_number_id,
       wa_id: ctx.wa_id,
       contact_name: ctx.contact_name,
@@ -253,7 +345,7 @@ wf.add('Call Agent (02)', 'n8n-nodes-base.executeWorkflow', 1.2, {
   workflowInputs: { mappingMode: 'passthrough', value: {} },
   mode: 'once',
   options: { waitForSubWorkflow: false },
-}, { p: [16, 2.5], notes: 'Lanza el agente sin bloquear (el webhook ya respondio 200 a Meta).' });
+}, { p: [16, 2.5], notes: 'Lanza el agente sin bloquear (el webhook ya respondio 200 a Meta/Twilio).' });
 
 // Conexiones
 wf.chain('Webhook POST Messages', 'Verify Signature & Parse', 'Resolve Tenant & Dedup', 'Attach Tenant', 'Route by Type');

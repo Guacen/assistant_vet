@@ -64,6 +64,7 @@ wf.add('Build Context', 'n8n-nodes-base.code', 2, code(async function () {
       contact_segment: contact.segment,
       contact_profile: contact.profile_json || {},
       wa_id: trig.wa_id,
+      channel: trig.channel || 'meta',
       phone_number_id: trig.phone_number_id,
       user_content: trig.content,
       message_type: trig.message_type,
@@ -176,9 +177,50 @@ wf.add('Finalize Reply', 'n8n-nodes-base.code', 2, code(async function () {
   return { json: st };
 }), { p: [9, 1] });
 
+wf.add('Is Twilio Channel?', 'n8n-nodes-base.if', 2.2, ifTrue(`$json.channel === 'twilio'`),
+  { p: [10, 1], notes: 'El canal lo fija el webhook de entrada (01). Twilio = sandbox de pruebas; cualquier otro valor responde por Meta Cloud API.' });
+
+wf.add('Send Twilio Reply', 'n8n-nodes-base.code', 2, code(async function () {
+  // POST https://api.twilio.com/2010-04-01/Accounts/<TWILIO_ACCOUNT_SID>/Messages.json (Basic Auth SID:TOKEN)
+  const st = $input.item.json;
+  const sid = $env.TWILIO_ACCOUNT_SID || '';
+  const token = $env.TWILIO_AUTH_TOKEN || '';
+  let from = String($env.TWILIO_WHATSAPP_FROM || '').trim();
+  if (!sid || !token || !from) {
+    return { json: { error: 'Faltan TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN o TWILIO_WHATSAPP_FROM en n8n' } };
+  }
+  if (!from.startsWith('whatsapp:')) from = 'whatsapp:' + from;
+  const to = 'whatsapp:+' + String(st.wa_id).replace(/\D/g, ''); // mismo remitente que escribio
+  const form = { From: from, To: to, Body: String(st.reply_text || '').slice(0, 1500) };
+  const body = Object.keys(form).map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(form[k])).join('&');
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      let r = await this.helpers.httpRequest({
+        method: 'POST',
+        url: `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
+        auth: { username: sid, password: token },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body,
+        timeout: 30000,
+      });
+      if (typeof r === 'string') { try { r = JSON.parse(r); } catch (e) { r = {}; } }
+      return { json: { sid: r.sid || null, status: r.status || null } };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  return { json: { error: String((lastErr && lastErr.message) || lastErr).slice(0, 300) } };
+}, 'runOnceForEachItem'), { p: [11, 0.5], notes: 'PLACEHOLDER TWILIO: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM (whatsapp:+14155238886 en el sandbox).' });
+
 wf.add('Send WhatsApp Reply', 'n8n-nodes-base.httpRequest', 4.2,
   waSend(`$json.phone_number_id`, `{ messaging_product: 'whatsapp', recipient_type: 'individual', to: $json.wa_id, type: 'text', text: { preview_url: false, body: $json.reply_text } }`),
-  { p: [10, 1], onError: 'continueRegularOutput', retryOnFail: true, maxTries: 2, notes: 'PLACEHOLDER META: META_ACCESS_TOKEN (token permanente) y META_GRAPH_VERSION.' });
+  { p: [11, 1.5], onError: 'continueRegularOutput', retryOnFail: true, maxTries: 2, notes: 'PLACEHOLDER META: META_ACCESS_TOKEN (token permanente) y META_GRAPH_VERSION.' });
+
+wf.add('Delivery Result', 'n8n-nodes-base.code', 2, code(async function () {
+  // Unifica el resultado de ambos canales: un envio fallido trae la clave "error".
+  return { json: { delivered: !($json && $json.error) } };
+}, 'runOnceForEachItem'), { p: [12, 1] });
 
 // ---- Persistencia + analitica + perfil (despues de responder)
 wf.add('Save Conversation & Events', 'n8n-nodes-base.postgres', 2.5, pgParams(`
@@ -211,8 +253,8 @@ WITH u AS (
   RETURNING id
 )
 SELECT (SELECT id FROM u) AS user_msg_id, (SELECT id FROM a) AS assistant_msg_id`,
-`[$('Finalize Reply').item.json.tenant_id, $('Finalize Reply').item.json.contact_id, $('Finalize Reply').item.json.message_type, $('Finalize Reply').item.json.user_content, $('Finalize Reply').item.json.wamid || '', $('Finalize Reply').item.json.reply_text, JSON.stringify($('Finalize Reply').item.json.queries || []), String(!$('Send WhatsApp Reply').item.json.error), String(!!$('Finalize Reply').item.json.llm_error)]`),
-{ p: [11, 1], credentials: PG_CRED });
+`[$('Finalize Reply').item.json.tenant_id, $('Finalize Reply').item.json.contact_id, $('Finalize Reply').item.json.message_type, $('Finalize Reply').item.json.user_content, $('Finalize Reply').item.json.wamid || '', $('Finalize Reply').item.json.reply_text, JSON.stringify($('Finalize Reply').item.json.queries || []), String($('Delivery Result').item.json.delivered), String(!!$('Finalize Reply').item.json.llm_error)]`),
+{ p: [13, 1], credentials: PG_CRED });
 
 wf.add('Build Profile Request', 'n8n-nodes-base.code', 2, code(async function () {
   const st = $('Finalize Reply').item.json;
@@ -230,10 +272,10 @@ wf.add('Build Profile Request', 'n8n-nodes-base.code', 2, code(async function ()
       profile_request: { model, temperature: 0, max_tokens: 200, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] },
     },
   };
-}), { p: [12, 1] });
+}), { p: [14, 1] });
 
 wf.add('LLM: Profile Extraction', 'n8n-nodes-base.httpRequest', 4.2, llmChat('$json.profile_request'),
-  { p: [13, 1], onError: 'continueRegularOutput', notes: 'PLACEHOLDER LLM (segmentacion en segundo plano).' });
+  { p: [15, 1], onError: 'continueRegularOutput', notes: 'PLACEHOLDER LLM (segmentacion en segundo plano).' });
 
 wf.add('Parse Profile', 'n8n-nodes-base.code', 2, code(async function () {
   const st = $('Finalize Reply').item.json;
@@ -247,7 +289,7 @@ wf.add('Parse Profile', 'n8n-nodes-base.code', 2, code(async function () {
   if (p.idioma) profile.idioma = String(p.idioma).slice(0, 10);
   profile.ultima_actualizacion = new Date().toISOString();
   return { json: { tenant_id: st.tenant_id, contact_id: st.contact_id, segment, profile } };
-}), { p: [14, 1] });
+}), { p: [16, 1] });
 
 wf.add('Update Contact Profile', 'n8n-nodes-base.postgres', 2.5, pgParams(`
 UPDATE contacts
@@ -255,11 +297,14 @@ UPDATE contacts
        profile_json = profile_json || $4::jsonb
  WHERE tenant_id = $1::uuid AND id = $2::uuid`,
   `[$json.tenant_id, $json.contact_id, $json.segment, JSON.stringify($json.profile)]`),
-{ p: [15, 1], credentials: PG_CRED });
+{ p: [17, 1], credentials: PG_CRED });
 
 wf.chain('Execute Workflow Trigger', 'Load Tenant', 'Upsert Contact', 'Load History', 'Build Context', 'Prepare LLM Call', 'Call LLM', 'Parse LLM Response', 'Needs Tool?');
 wf.link('Needs Tool?', 'Tool: Search Catalog', 0).link('Tool: Search Catalog', 'Append Tool Result').link('Append Tool Result', 'Prepare LLM Call');
 wf.link('Needs Tool?', 'Finalize Reply', 1);
-wf.chain('Finalize Reply', 'Send WhatsApp Reply', 'Save Conversation & Events', 'Build Profile Request', 'LLM: Profile Extraction', 'Parse Profile', 'Update Contact Profile');
+wf.link('Finalize Reply', 'Is Twilio Channel?');
+wf.link('Is Twilio Channel?', 'Send Twilio Reply', 0).link('Is Twilio Channel?', 'Send WhatsApp Reply', 1);
+wf.link('Send Twilio Reply', 'Delivery Result').link('Send WhatsApp Reply', 'Delivery Result');
+wf.chain('Delivery Result', 'Save Conversation & Events', 'Build Profile Request', 'LLM: Profile Extraction', 'Parse Profile', 'Update Contact Profile');
 
 module.exports = wf;

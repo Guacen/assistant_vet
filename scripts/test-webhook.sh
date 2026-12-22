@@ -6,6 +6,7 @@
 #   scripts/test-webhook.sh audio             # nota de voz (usa TEST_AUDIO_URL)
 #   scripts/test-webhook.sh image             # imagen    (usa TEST_IMAGE_URL)
 #   scripts/test-webhook.sh burst             # 3 textos seguidos -> prueba el debounce
+#   scripts/test-webhook.sh twilio ["msg"]   # simula el sandbox de Twilio (form-urlencoded + X-Twilio-Signature)
 #   scripts/test-webhook.sh all
 #   Opciones: --test  usa /webhook-test/ (n8n escuchando en el editor) en vez de /webhook/ (workflow activo)
 #             --bad-sig  envia firma invalida (debe ser descartado)
@@ -71,8 +72,25 @@ t_burst() {
   done
 }
 
+t_twilio() { # simula el sandbox de Twilio (form-urlencoded + X-Twilio-Signature); requiere TWILIO_ACCOUNT_SID y TWILIO_AUTH_TOKEN
+  [ -n "${TWILIO_ACCOUNT_SID:-}" ] || { echo "[twilio] define TWILIO_ACCOUNT_SID (y TWILIO_AUTH_TOKEN para firmar)"; return 0; }
+  local to="${TWILIO_WHATSAPP_FROM:-whatsapp:+14155238886}"; [[ "$to" == whatsapp:* ]] || to="whatsapp:$to"
+  local -A f=([AccountSid]="$TWILIO_ACCOUNT_SID" [MessageSid]="SMTEST$(date +%s%N)" [From]="whatsapp:+$WA_ID" [To]="$to" \
+    [Body]="${MSG:-Hola, que cafe de Huila tienen y a que precio?}" [NumMedia]="0" [ProfileName]="Cliente Prueba" [WaId]="$WA_ID")
+  local data="${TWILIO_WEBHOOK_URL:-$URL}" k args=()
+  while IFS= read -r k; do data+="$k${f[$k]}"; args+=(--data-urlencode "$k=${f[$k]}"); done < <(printf '%s\n' "${!f[@]}" | LC_ALL=C sort)
+  local sig=()
+  if [ -n "${TWILIO_AUTH_TOKEN:-}" ]; then
+    local s; s=$(printf '%s' "$data" | openssl dgst -sha1 -hmac "$TWILIO_AUTH_TOKEN" -binary | base64)
+    [ "$BADSIG" = 1 ] && s="AAAA${s:4}"
+    sig=(-H "X-Twilio-Signature: $s")
+  fi
+  echo "[twilio] $URL (To=$to)"
+  curl -sS -o /dev/null -w "  -> HTTP %{http_code}\n" -X POST "$URL" "${sig[@]}" "${args[@]}"
+}
+
 case "$CMD" in
-  verify) t_verify;; text) t_text;; audio) t_audio;; image) t_image;; burst) t_burst;;
+  verify) t_verify;; text) t_text;; audio) t_audio;; image) t_image;; burst) t_burst;; twilio) t_twilio;;
   all) t_verify; t_text; t_audio; t_image; t_burst;;
   *) sed -n '2,15p' "$0"; exit 1;;
 esac

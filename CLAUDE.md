@@ -40,6 +40,14 @@ scripts/test-webhook.sh     simula mensajes de Meta (texto/audio/imagen/rafaga)
 URL de produccion que se pega en Meta: `https://n8n-production-58b3308f.up.railway.app/webhook/whatsapp-webhook`
 (Verify token = `META_VERIFY_TOKEN`). Mientras pruebas desde el editor usa `/webhook-test/whatsapp-webhook`.
 
+## Canal de pruebas: Twilio WhatsApp Sandbox
+Mientras no hay credenciales de Meta, el mismo webhook (`/webhook/whatsapp-webhook`) acepta mensajes de Twilio (`application/x-www-form-urlencoded`: `AccountSid`, `From`, `To`, `Body`, `MediaUrl0`...).
+- **Entrada (01):** el nodo `Verify Signature & Parse` detecta Twilio, valida `X-Twilio-Signature` (HMAC-SHA1 con `TWILIO_AUTH_TOKEN`; falla cerrado) y normaliza al formato interno con `channel: 'twilio'`. Meta conserva su ruta y su HMAC SHA-256.
+- **Tenant:** `phone_number_id` = `twilio:<To>` (p. ej. `twilio:+14155238886`). Para probar, el aliado piloto debe tener ese `phone_number_id`. El sandbox es un solo numero compartido: solo un aliado a la vez.
+- **Salida (02):** si `channel='twilio'` responde con la API REST de Twilio (`Messages.json`, Basic Auth, `From=$TWILIO_WHATSAPP_FROM`, `To=whatsapp:+<wa_id>`); si no, por Meta. Un mensaje de Meta nunca responde por Twilio aunque las variables existan.
+- **Variables en n8n:** `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, opcional `TWILIO_WEBHOOK_URL` (URL exacta configurada en Twilio, si la firma falla tras el proxy).
+- **Limites:** las campanas (04) usan plantillas de Meta y no funcionan sobre el sandbox. Solo se procesa `MediaUrl0`. Prueba: `scripts/test-webhook.sh twilio`.
+
 ## REGLA ESTRICTA: aislamiento por `tenant_id` (maximo 10 aliados activos)
 1. **Toda** tabla de negocio tiene `tenant_id NOT NULL` y **toda** consulta (SELECT/UPDATE/DELETE/INSERT...SELECT) filtra `WHERE tenant_id = $n`.
 2. El `tenant_id` se deriva SOLO de `phone_number_id` (webhook de Meta) o de un parametro autenticado (`x-admin-token`). **Nunca** lo decide el LLM, un mensaje del usuario ni un parametro de tool.
