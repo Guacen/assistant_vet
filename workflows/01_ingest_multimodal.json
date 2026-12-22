@@ -1,0 +1,830 @@
+{
+  "name": "WA 01 - Ingest Multimodal",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "whatsapp-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "0b19b848-f40f-4a7a-8b00-3676313c7872",
+      "name": "Webhook GET Verify",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        240
+      ],
+      "webhookId": "4df3a31f-8d6d-4f24-8847-7a3e47875b03"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8c43977e-7339-4693-8f9d-adabf7c5a22e",
+              "leftValue": "={{ $json.query['hub.mode'] === 'subscribe' && !!$env.META_VERIFY_TOKEN && $json.query['hub.verify_token'] === $env.META_VERIFY_TOKEN }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "febe1394-247b-48e6-88fc-71119d3afa38",
+      "name": "Verify Token OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.query['hub.challenge'] }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "221b05f1-ee75-496d-802c-e6cfffb45d60",
+      "name": "Respond Challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        800,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "Forbidden",
+        "options": {
+          "responseCode": 403
+        }
+      },
+      "id": "da283e6c-9467-4b31-83ef-dea4ce1f6ee3",
+      "name": "Respond 403",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        800,
+        330
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-webhook",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "39892255-4c5d-4023-895e-f984d04a9967",
+      "name": "Webhook POST Messages",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        780
+      ],
+      "webhookId": "78a9ddd7-eaa4-45fc-8d32-726cab8d4add"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "  // Valida x-hub-signature-256 (HMAC-SHA256 con META_APP_SECRET) y aplana los mensajes.\n  // En desarrollo (DEV_SKIP_SIGNATURE=true) se omite la firma.\n  // Requiere en n8n: NODE_FUNCTION_ALLOW_BUILTIN=crypto y N8N_BLOCK_ENV_ACCESS_IN_NODE=false\n  const dev = $env.DEV_SKIP_SIGNATURE === 'true';\n  const secret = $env.META_APP_SECRET || '';\n  if (!dev && !secret) {\nthrow new Error('META_APP_SECRET no esta configurado en n8n (o usa DEV_SKIP_SIGNATURE=true solo en pruebas).');\n  }\n  const out = [];\n  const items = $input.all();\n  for (let i = 0; i < items.length; i++) {\nconst item = items[i];\nlet body = item.json.body;\nlet raw = null;\nconst hasBody = body && typeof body === 'object' && Object.keys(body).length > 0;\nif (!dev || !hasBody) {\n  try { raw = await this.helpers.getBinaryDataBuffer(i, 'data'); } catch (e) { raw = null; }\n}\nif (!dev) {\n  const crypto = require('crypto');\n  const header = String((item.json.headers || {})['x-hub-signature-256'] || '');\n  if (!raw) continue; // sin cuerpo crudo no se puede validar -> se descarta\n  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(raw).digest('hex');\n  const a = Buffer.from(header);\n  const b = Buffer.from(expected);\n  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) continue; // firma invalida -> descartar\n}\nif (!hasBody) {\n  try { body = JSON.parse(raw.toString('utf8')); } catch (e) { continue; }\n}\nfor (const entry of body.entry || []) {\n  for (const change of entry.changes || []) {\n    const v = change.value || {};\n    if (!Array.isArray(v.messages)) continue; // ignora statuses (entregado/leido)\n    const phoneNumberId = v.metadata && v.metadata.phone_number_id;\n    for (const m of v.messages) {\n      const contact = (v.contacts || []).find((c) => c.wa_id === m.from) || {};\n      const base = {\n        phone_number_id: String(phoneNumberId || ''),\n        wa_id: m.from,\n        contact_name: (contact.profile && contact.profile.name) || '',\n        wamid: m.id,\n        ts: m.timestamp,\n        type: 'text',\n        text: '',\n        media_id: '',\n        mime: '',\n        caption: '',\n        dev_url: '',\n      };\n      if (m.type === 'text') base.text = (m.text && m.text.body) || '';\n      else if (m.type === 'audio') {\n        base.type = 'audio'; base.media_id = m.audio.id; base.mime = m.audio.mime_type || 'audio/ogg';\n        if (dev) base.dev_url = m.audio.dev_url || '';\n      } else if (m.type === 'image') {\n        base.type = 'image'; base.media_id = m.image.id; base.mime = m.image.mime_type || 'image/jpeg';\n        base.caption = m.image.caption || '';\n        if (dev) base.dev_url = m.image.dev_url || '';\n      } else if (m.type === 'interactive') {\n        const r = m.interactive || {};\n        base.text = (r.button_reply && r.button_reply.title) || (r.list_reply && r.list_reply.title) || '';\n      } else if (m.type === 'button') base.text = (m.button && m.button.text) || '';\n      else base.text = `[El cliente envio un mensaje tipo \"${m.type}\" que aun no se procesa]`;\n      out.push({ json: base });\n    }\n  }\n}\n  }\n  return out;"
+      },
+      "id": "52ea68ed-b38d-430a-80c0-9b6619434243",
+      "name": "Verify Signature & Parse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        780
+      ],
+      "notes": "Valida firma Meta (x-hub-signature-256) y aplana mensajes. Requiere NODE_FUNCTION_ALLOW_BUILTIN=crypto."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Identifica al aliado por phone_number_id y descarta reintentos de Meta (mismo wamid).\nINSERT INTO processed_messages (wamid, tenant_id)\nSELECT $1::text, t.id\n  FROM tenants t\n WHERE t.phone_number_id = $2::text AND t.active\nON CONFLICT (wamid) DO NOTHING\nRETURNING wamid, tenant_id",
+        "options": {
+          "queryReplacement": "={{ [$json.wamid, $json.phone_number_id] }}"
+        }
+      },
+      "id": "f9c83109-3493-423f-831a-4d8917f00069",
+      "name": "Resolve Tenant & Dedup",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        800,
+        780
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "__CRED_ID:Postgres account__",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Si el aliado no existe/esta inactivo o el mensaje ya se proceso, no devuelve filas y el flujo termina."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "  const parsed = $('Verify Signature & Parse').all().map((i) => i.json);\n  return $input.all().map((it) => {\nconst msg = parsed.find((m) => m.wamid === it.json.wamid) || {};\nreturn { json: { ...msg, tenant_id: it.json.tenant_id } };\n  });"
+      },
+      "id": "19c6f015-23f2-4fb9-84c4-dc425f78091d",
+      "name": "Attach Tenant",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ab398d18-f26b-4a4d-8275-cca1f79838a6",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "text",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "text"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "09dbdc9b-35c4-4e8c-837d-920f40653694",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "audio",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "audio"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "4034097d-510e-48ba-8977-6a76cec3a6a4",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "image",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "image"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7fed6e8b-add3-44f1-8d5c-191821d4a0b9",
+      "name": "Route by Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1360,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "  const m = $input.item.json;\n  const dev = $env.DEV_SKIP_SIGNATURE === 'true';\n  const ver = $env.META_GRAPH_VERSION || 'v21.0';\n  let url; let headers = {};\n  if (dev && m.dev_url) {\nurl = m.dev_url;\n  } else {\nconst auth = { Authorization: `Bearer ${$env.META_ACCESS_TOKEN}` };\nconst meta = await this.helpers.httpRequest({ method: 'GET', url: `https://graph.facebook.com/${ver}/${m.media_id}`, headers: auth, json: true });\nurl = meta.url; headers = auth;\n  }\n  const res = await this.helpers.httpRequest({ method: 'GET', url, headers, encoding: 'arraybuffer', json: false });\n  const buf = Buffer.from(res);\n  const mime = String(m.mime || '').split(';')[0] || 'audio/ogg';\n  const ext = { 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/amr': 'amr', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[mime] || 'ogg';\n  if ('audio' === 'audio') {\nconst bin = await this.helpers.prepareBinaryData(buf, `audio.${ext}`, mime);\nreturn { json: { ...m }, binary: { data: bin } };\n  }\n  const visionModel = $env.LLM_VISION_MODEL || (($env.LLM_PROVIDER || 'openai') === 'groq' ? 'meta-llama/llama-4-scout-17b-16e-instruct' : 'gpt-4o-mini');\n  return {\njson: {\n  ...m,\n  vision_request: {\n    model: visionModel,\n    max_tokens: 350,\n    messages: [{\n      role: 'user',\n      content: [\n        { type: 'text', text: 'Describe en espanol, en 2-3 frases, lo que se ve en esta imagen enviada por un cliente por WhatsApp (producto, texto visible, estado, marca). Se objetivo y no inventes.' },\n        { type: 'image_url', image_url: { url: `data:${mime};base64,${buf.toString('base64')}` } },\n      ],\n    }],\n  },\n},\n  };"
+      },
+      "id": "651a60ff-53f5-4e2a-8eda-4f4625800878",
+      "name": "Fetch Audio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        600
+      ],
+      "notes": "Descarga el audio desde Meta Graph API (media_id -> url -> binario)."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.LLM_BASE_URL || (($env.LLM_PROVIDER || 'openai') === 'groq' ? 'https://api.groq.com/openai/v1' : 'https://api.openai.com/v1')) }}/audio/transcriptions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ (($env.LLM_PROVIDER || 'openai') === 'groq' ? $env.GROQ_API_KEY : $env.OPENAI_API_KEY) }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "model",
+              "value": "={{ ($env.STT_MODEL || (($env.LLM_PROVIDER || 'openai') === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1')) }}"
+            },
+            {
+              "name": "language",
+              "value": "es"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "9620cf12-840f-4e4f-82f6-8f07ed781eec",
+      "name": "Transcribe Audio (LLM/STT)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        600
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "PLACEHOLDER LLM: usa OPENAI_API_KEY o GROQ_API_KEY segun LLM_PROVIDER."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "  const m = $input.item.json;\n  const dev = $env.DEV_SKIP_SIGNATURE === 'true';\n  const ver = $env.META_GRAPH_VERSION || 'v21.0';\n  let url; let headers = {};\n  if (dev && m.dev_url) {\nurl = m.dev_url;\n  } else {\nconst auth = { Authorization: `Bearer ${$env.META_ACCESS_TOKEN}` };\nconst meta = await this.helpers.httpRequest({ method: 'GET', url: `https://graph.facebook.com/${ver}/${m.media_id}`, headers: auth, json: true });\nurl = meta.url; headers = auth;\n  }\n  const res = await this.helpers.httpRequest({ method: 'GET', url, headers, encoding: 'arraybuffer', json: false });\n  const buf = Buffer.from(res);\n  const mime = String(m.mime || '').split(';')[0] || 'image/jpeg';\n  const ext = { 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/amr': 'amr', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[mime] || 'jpg';\n  if ('image' === 'audio') {\nconst bin = await this.helpers.prepareBinaryData(buf, `audio.${ext}`, mime);\nreturn { json: { ...m }, binary: { data: bin } };\n  }\n  const visionModel = $env.LLM_VISION_MODEL || (($env.LLM_PROVIDER || 'openai') === 'groq' ? 'meta-llama/llama-4-scout-17b-16e-instruct' : 'gpt-4o-mini');\n  return {\njson: {\n  ...m,\n  vision_request: {\n    model: visionModel,\n    max_tokens: 350,\n    messages: [{\n      role: 'user',\n      content: [\n        { type: 'text', text: 'Describe en espanol, en 2-3 frases, lo que se ve en esta imagen enviada por un cliente por WhatsApp (producto, texto visible, estado, marca). Se objetivo y no inventes.' },\n        { type: 'image_url', image_url: { url: `data:${mime};base64,${buf.toString('base64')}` } },\n      ],\n    }],\n  },\n},\n  };"
+      },
+      "id": "50a15d3f-8cae-47e5-8256-97c34dd035a6",
+      "name": "Fetch Image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        960
+      ],
+      "notes": "Descarga la imagen desde Meta y arma la peticion de vision."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.LLM_BASE_URL || (($env.LLM_PROVIDER || 'openai') === 'groq' ? 'https://api.groq.com/openai/v1' : 'https://api.openai.com/v1')) }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ (($env.LLM_PROVIDER || 'openai') === 'groq' ? $env.GROQ_API_KEY : $env.OPENAI_API_KEY) }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.vision_request) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "06e738fc-870a-4c93-8746-582d9eb73f49",
+      "name": "Describe Image (LLM Vision)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        960
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "PLACEHOLDER LLM: modelo de vision en LLM_VISION_MODEL."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "  const ctx = $('Attach Tenant').item.json;\n  let content = '';\n  if (ctx.type === 'text') content = ctx.text;\n  else if (ctx.type === 'audio') {\nconst t = ($json.text || '').trim();\ncontent = t ? `[Audio transcrito] ${t}` : '[El cliente envio una nota de voz que no se pudo transcribir]';\n  } else if (ctx.type === 'image') {\nconst d = ($json.choices && $json.choices[0] && $json.choices[0].message && $json.choices[0].message.content) || '';\ncontent = `[Imagen enviada por el cliente] ${d.trim() || '(sin descripcion disponible)'}`;\nif (ctx.caption) content += `\\nTexto del cliente junto a la imagen: ${ctx.caption}`;\n  }\n  return {\njson: {\n  tenant_id: ctx.tenant_id,\n  phone_number_id: ctx.phone_number_id,\n  wa_id: ctx.wa_id,\n  contact_name: ctx.contact_name,\n  wamid: ctx.wamid,\n  message_type: ctx.type,\n  content: (content || '').trim() || '[mensaje vacio]',\n},\n  };"
+      },
+      "id": "aa106f1a-5350-4c09-8dca-58428d0d18a7",
+      "name": "Normalize Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "push",
+        "list": "=deb:buf:{{ $('Normalize Message').item.json.tenant_id }}:{{ $('Normalize Message').item.json.wa_id }}",
+        "messageData": "={{ JSON.stringify($('Normalize Message').item.json) }}",
+        "tail": true
+      },
+      "id": "fbea9383-1d77-4b8d-831b-8afc69fdb2e2",
+      "name": "Debounce: Push Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        2480,
+        780
+      ],
+      "credentials": {
+        "redis": {
+          "id": "__CRED_ID:Redis account__",
+          "name": "Redis account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "=deb:last:{{ $('Normalize Message').item.json.tenant_id }}:{{ $('Normalize Message').item.json.wa_id }}",
+        "value": "={{ $('Normalize Message').item.json.wamid }}",
+        "keyType": "string",
+        "expire": true,
+        "ttl": 120
+      },
+      "id": "3282c621-364f-482a-8ccc-5b932735b803",
+      "name": "Debounce: Mark Last",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        2760,
+        780
+      ],
+      "credentials": {
+        "redis": {
+          "id": "__CRED_ID:Redis account__",
+          "name": "Redis account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ Number($env.DEBOUNCE_SECONDS || 5) }}",
+        "unit": "seconds"
+      },
+      "id": "85ba70f6-b5dc-4622-8e44-0d7d59dd6d0a",
+      "name": "Debounce: Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3040,
+        780
+      ],
+      "webhookId": "d4458a7c-cbb2-4b53-82b6-abdc207170ef"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "propertyName": "last",
+        "key": "=deb:last:{{ $('Normalize Message').item.json.tenant_id }}:{{ $('Normalize Message').item.json.wa_id }}",
+        "keyType": "string",
+        "options": {}
+      },
+      "id": "9759c7f0-f2df-44a0-866b-2bb3245e71d7",
+      "name": "Debounce: Read Last",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        3320,
+        780
+      ],
+      "credentials": {
+        "redis": {
+          "id": "__CRED_ID:Redis account__",
+          "name": "Redis account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9e9fb020-a2a5-469d-8a09-f5d20cf07fd2",
+              "leftValue": "={{ $json.last === $('Normalize Message').item.json.wamid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bd6d5b00-2f22-4571-8807-aa1d45ad3fa5",
+      "name": "Is Last Message?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3600,
+        780
+      ],
+      "notes": "Solo el ultimo mensaje de la rafaga continua; los demas terminan aqui."
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "propertyName": "buffer",
+        "key": "=deb:buf:{{ $('Normalize Message').item.json.tenant_id }}:{{ $('Normalize Message').item.json.wa_id }}",
+        "keyType": "list",
+        "options": {}
+      },
+      "id": "1d834a72-5c06-46c6-8484-077c5ae89bae",
+      "name": "Debounce: Read Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        3880,
+        690
+      ],
+      "credentials": {
+        "redis": {
+          "id": "__CRED_ID:Redis account__",
+          "name": "Redis account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "key": "=deb:buf:{{ $('Normalize Message').item.json.tenant_id }}:{{ $('Normalize Message').item.json.wa_id }}"
+      },
+      "id": "51dc5496-7dbe-4ac3-8b5a-dfb4083a9045",
+      "name": "Debounce: Clear Buffer",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        4160,
+        690
+      ],
+      "credentials": {
+        "redis": {
+          "id": "__CRED_ID:Redis account__",
+          "name": "Redis account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "  const ctx = $('Normalize Message').item.json;\n  let buf = $('Debounce: Read Buffer').item.json.buffer;\n  if (typeof buf === 'string') buf = [buf];\n  let msgs = (buf || []).map((s) => { try { return typeof s === 'string' ? JSON.parse(s) : s; } catch (e) { return null; } }).filter(Boolean);\n  if (!msgs.length) msgs = [ctx];\n  const types = [...new Set(msgs.map((m) => m.message_type))];\n  return {\njson: {\n  tenant_id: ctx.tenant_id,\n  phone_number_id: ctx.phone_number_id,\n  wa_id: ctx.wa_id,\n  contact_name: ctx.contact_name,\n  content: msgs.map((m) => m.content).join('\\n'),\n  message_type: types.find((t) => t !== 'text') || 'text',\n  message_types: types,\n  wamids: msgs.map((m) => m.wamid),\n  batch_size: msgs.length,\n},\n  };"
+      },
+      "id": "85dbbb98-e8b1-4ff4-871b-3d82de68f214",
+      "name": "Combine Messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4440,
+        690
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "__WORKFLOW_ID:02_agent_tenant_core__",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "passthrough",
+          "value": {}
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "0c4a9b27-f12e-4376-885d-07c0eedfa108",
+      "name": "Call Agent (02)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        4720,
+        690
+      ],
+      "notes": "Lanza el agente sin bloquear (el webhook ya respondio 200 a Meta)."
+    }
+  ],
+  "connections": {
+    "Webhook GET Verify": {
+      "main": [
+        [
+          {
+            "node": "Verify Token OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Token OK?": {
+      "main": [
+        [
+          {
+            "node": "Respond Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 403",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Audio": {
+      "main": [
+        [
+          {
+            "node": "Transcribe Audio (LLM/STT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Image": {
+      "main": [
+        [
+          {
+            "node": "Describe Image (LLM Vision)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook POST Messages": {
+      "main": [
+        [
+          {
+            "node": "Verify Signature & Parse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Signature & Parse": {
+      "main": [
+        [
+          {
+            "node": "Resolve Tenant & Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Tenant & Dedup": {
+      "main": [
+        [
+          {
+            "node": "Attach Tenant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Tenant": {
+      "main": [
+        [
+          {
+            "node": "Route by Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Type": {
+      "main": [
+        [
+          {
+            "node": "Normalize Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Audio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe Audio (LLM/STT)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Describe Image (LLM Vision)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Message": {
+      "main": [
+        [
+          {
+            "node": "Debounce: Push Buffer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Debounce: Push Buffer": {
+      "main": [
+        [
+          {
+            "node": "Debounce: Mark Last",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Debounce: Mark Last": {
+      "main": [
+        [
+          {
+            "node": "Debounce: Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Debounce: Wait": {
+      "main": [
+        [
+          {
+            "node": "Debounce: Read Last",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Debounce: Read Last": {
+      "main": [
+        [
+          {
+            "node": "Is Last Message?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Last Message?": {
+      "main": [
+        [
+          {
+            "node": "Debounce: Read Buffer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Debounce: Read Buffer": {
+      "main": [
+        [
+          {
+            "node": "Debounce: Clear Buffer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Debounce: Clear Buffer": {
+      "main": [
+        [
+          {
+            "node": "Combine Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine Messages": {
+      "main": [
+        [
+          {
+            "node": "Call Agent (02)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Bogota",
+    "errorWorkflow": "__WORKFLOW_ID:06_error_monitor__"
+  }
+}

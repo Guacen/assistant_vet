@@ -1,0 +1,282 @@
+{
+  "name": "WA 05 - Market Intel Reports",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "06f9d51b-d060-4d9e-85db-ddbe37e2732f",
+      "name": "Weekly Monday 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        240
+      ],
+      "notes": "Lunes 7:00 (zona horaria del workflow: America/Bogota)."
+    },
+    {
+      "parameters": {},
+      "id": "1cc2bdbd-aedd-4f78-85b3-14a7491fb313",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, business_name, priority_rank FROM tenants WHERE active ORDER BY priority_rank, business_name",
+        "options": {}
+      },
+      "id": "5f4d68ed-4866-4869-8d9b-68ec2dc39cca",
+      "name": "List Active Tenants",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        520,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "__CRED_ID:Postgres account__",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jsonb_build_object(\n  'top_items', (SELECT COALESCE(jsonb_agg(x), '[]'::jsonb) FROM (\n      SELECT ci.sku, ci.name, count(*) AS consultas\n        FROM analytics_events ae\n        JOIN catalog_items ci ON ci.id = ae.item_id AND ci.tenant_id = ae.tenant_id\n       WHERE ae.tenant_id = $1::uuid AND ae.event_type = 'catalog_item_returned' AND ae.created_at >= now() - interval '7 days'\n       GROUP BY ci.sku, ci.name ORDER BY consultas DESC LIMIT 10) x),\n  'top_queries', (SELECT COALESCE(jsonb_agg(x), '[]'::jsonb) FROM (\n      SELECT lower(payload->>'query') AS consulta, count(*) AS veces\n        FROM analytics_events\n       WHERE tenant_id = $1::uuid AND event_type = 'catalog_search' AND created_at >= now() - interval '7 days'\n         AND COALESCE(payload->>'query', '') <> ''\n       GROUP BY 1 ORDER BY veces DESC LIMIT 10) x),\n  'zero_result_queries', (SELECT COALESCE(jsonb_agg(x), '[]'::jsonb) FROM (\n      SELECT lower(payload->>'query') AS consulta, count(*) AS veces\n        FROM analytics_events\n       WHERE tenant_id = $1::uuid AND event_type = 'catalog_search' AND created_at >= now() - interval '7 days'\n         AND (payload->>'results')::int = 0\n       GROUP BY 1 ORDER BY veces DESC LIMIT 10) x),\n  'segments', (SELECT COALESCE(jsonb_object_agg(segment, n), '{}'::jsonb) FROM (\n      SELECT segment, count(*) AS n FROM contacts WHERE tenant_id = $1::uuid GROUP BY segment) s),\n  'messages_7d', (SELECT jsonb_build_object(\n      'inbound', count(*) FILTER (WHERE role = 'user'),\n      'outbound', count(*) FILTER (WHERE role = 'assistant'),\n      'audio', count(*) FILTER (WHERE role = 'user' AND message_type = 'audio'),\n      'image', count(*) FILTER (WHERE role = 'user' AND message_type = 'image'),\n      'active_contacts', count(DISTINCT contact_id))\n      FROM conversations WHERE tenant_id = $1::uuid AND created_at >= now() - interval '7 days'),\n  'new_contacts_7d', (SELECT count(*) FROM contacts WHERE tenant_id = $1::uuid AND created_at >= now() - interval '7 days'),\n  'campaigns_7d', (SELECT COALESCE(jsonb_agg(jsonb_build_object('template', template_name, 'status', status, 'sent', sent_count, 'failed', failed_count)), '[]'::jsonb)\n      FROM campaigns WHERE tenant_id = $1::uuid AND created_at >= now() - interval '7 days')\n) AS metrics",
+        "options": {
+          "queryReplacement": "={{ [$json.id] }}"
+        }
+      },
+      "id": "262a01e2-1443-4ee2-8f18-cb138e10baed",
+      "name": "Aggregate Metrics (per tenant)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        800,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "__CRED_ID:Postgres account__",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Todas las subconsultas filtran por tenant_id."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "  const tenant = $('List Active Tenants').item.json;\n  let metrics = $json.metrics; if (typeof metrics === 'string') metrics = JSON.parse(metrics);\n  const provider = $env.LLM_PROVIDER || 'openai';\n  const model = $env.LLM_MODEL || (provider === 'groq' ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini');\n  const prompt = `Eres analista comercial. Con estas metricas de los ultimos 7 dias de \"${tenant.business_name}\" (WhatsApp), escribe un resumen ejecutivo en espanol (max 180 palabras) con: 1) lo mas consultado, 2) segmentos de clientes, 3) preguntas frecuentes y consultas sin resultado (oportunidades de catalogo), 4) 2-3 acciones recomendadas.\\n\\n${JSON.stringify(metrics)}`;\n  return { json: { tenant_id: tenant.id, business_name: tenant.business_name, metrics,\nsummary_request: { model, temperature: 0.3, max_tokens: 500, messages: [{ role: 'user', content: prompt }] } } };"
+      },
+      "id": "36f32f06-4f5c-4442-80e4-4c86dd86cb4a",
+      "name": "Build Summary Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.LLM_BASE_URL || (($env.LLM_PROVIDER || 'openai') === 'groq' ? 'https://api.groq.com/openai/v1' : 'https://api.openai.com/v1')) }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ (($env.LLM_PROVIDER || 'openai') === 'groq' ? $env.GROQ_API_KEY : $env.OPENAI_API_KEY) }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.summary_request) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "4d2c335c-771b-4f56-8e9b-a54f34f6f8b6",
+      "name": "LLM: Executive Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        240
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "PLACEHOLDER LLM: OPENAI_API_KEY / GROQ_API_KEY."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "  const base = $('Build Summary Prompt').item.json;\n  const s = $json.choices && $json.choices[0] && $json.choices[0].message && $json.choices[0].message.content;\n  const summary = (s || '').trim() || '(No se pudo generar el resumen con el LLM; revisa las metricas adjuntas.)';\n  const week = new Date().toISOString().slice(0, 10);\n  return { json: { tenant_id: base.tenant_id, business_name: base.business_name, week_of: week, metrics: base.metrics, summary,\nreport_text: `Reporte semanal - ${base.business_name} (${week})\\n\\n${summary}` } };"
+      },
+      "id": "006dd0eb-3858-4c92-8011-f5b7913124f4",
+      "name": "Assemble Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO analytics_events (tenant_id, event_type, payload)\nVALUES ($1::uuid, 'weekly_report', jsonb_build_object('week_of', $2::text, 'summary', $3::text, 'metrics', $4::jsonb))\nRETURNING id AS report_event_id",
+        "options": {
+          "queryReplacement": "={{ [$json.tenant_id, $json.week_of, $json.summary, JSON.stringify($json.metrics)] }}"
+        }
+      },
+      "id": "166e66f9-1ea2-4dff-8676-a57f027fb477",
+      "name": "Store Report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1920,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "__CRED_ID:Postgres account__",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ALERT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('Assemble Report').item.json.report_text, content: $('Assemble Report').item.json.report_text }) }}",
+        "options": {}
+      },
+      "id": "e00da02e-db17-497c-88e8-798609465f69",
+      "name": "Notify Admin (placeholder)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        240
+      ],
+      "onError": "continueRegularOutput",
+      "disabled": true,
+      "notes": "DESACTIVADO. Activalo cuando definas ALERT_WEBHOOK_URL (Slack/Discord) o reemplazalo por envio de plantilla WhatsApp / correo."
+    }
+  ],
+  "connections": {
+    "Weekly Monday 7am": {
+      "main": [
+        [
+          {
+            "node": "List Active Tenants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "List Active Tenants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Active Tenants": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Metrics (per tenant)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Metrics (per tenant)": {
+      "main": [
+        [
+          {
+            "node": "Build Summary Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Summary Prompt": {
+      "main": [
+        [
+          {
+            "node": "LLM: Executive Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM: Executive Summary": {
+      "main": [
+        [
+          {
+            "node": "Assemble Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Report": {
+      "main": [
+        [
+          {
+            "node": "Store Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Report": {
+      "main": [
+        [
+          {
+            "node": "Notify Admin (placeholder)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Bogota",
+    "errorWorkflow": "__WORKFLOW_ID:06_error_monitor__"
+  }
+}

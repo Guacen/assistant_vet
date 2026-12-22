@@ -1,0 +1,419 @@
+{
+  "name": "WA 03 - Catalog Loader",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "catalog-load",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c7b04357-6ccc-478b-8d58-9b70c77ca449",
+      "name": "Webhook Catalog Load",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        240
+      ],
+      "notes": "POST JSON: {\"tenant\":\"<uuid|phone_number_id>\",\"csv\":\"...\"} o {\"tenant\":\"...\",\"csv_url\":\"https://docs.google.com/spreadsheets/d/<ID>/export?format=csv&gid=0\",\"mode\":\"upsert|sync\"}. Header x-admin-token = ADMIN_API_TOKEN.",
+      "webhookId": "8c738bc8-4bf3-4861-80f0-0bfd164e8690"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "  const headers = $json.headers || {};\n  const b = $json.body || {};\n  const fail = (status, error) => ({ json: { ok: false, status, error } });\n  const token = $env.ADMIN_API_TOKEN || '';\n  if (!token) return fail(500, 'ADMIN_API_TOKEN no configurado en n8n');\n  if (headers['x-admin-token'] !== token) return fail(401, 'No autorizado');\n  if (!b.tenant) return fail(400, 'Falta \"tenant\" (uuid o phone_number_id)');\n  if (!b.csv && !b.csv_url) return fail(400, 'Envia \"csv\" (texto) o \"csv_url\" (URL; Google Sheets: .../export?format=csv&gid=0)');\n  if (b.csv_url && !/^https:\\/\\//i.test(b.csv_url)) return fail(400, 'csv_url debe ser https');\n  return { json: { ok: true, tenant_ref: String(b.tenant), csv: b.csv || '', csv_url: b.csv_url || '', mode: b.mode === 'sync' ? 'sync' : 'upsert' } };"
+      },
+      "id": "80440c9a-0ad8-4098-815e-30e7dc7eac2c",
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bea5b0d2-e8ef-493d-87e7-8f998080e1f9",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "48fd5fdd-2f3f-498a-8e0b-62f26792e863",
+      "name": "Request OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.error }) }}",
+        "options": {
+          "responseCode": "={{ $json.status || 400 }}"
+        }
+      },
+      "id": "7057e53d-3f16-442b-8e5d-a8fc1ff6e48f",
+      "name": "Respond Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1080,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id AS tenant_id, business_name\n  FROM tenants\n WHERE active AND (id::text = $1::text OR phone_number_id = $1::text)\n LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ [$json.tenant_ref] }}"
+        }
+      },
+      "id": "8c97c3e8-2ac7-43cc-854e-e06c15abd6d9",
+      "name": "Resolve Tenant",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1080,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "__CRED_ID:Postgres account__",
+          "name": "Postgres account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ee3c9681-d897-41ca-8997-bf5f731ab4dc",
+              "leftValue": "={{ !!$('Validate Request').item.json.csv_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "583a0565-c2f2-42c2-85b5-422db864072b",
+      "name": "Has CSV URL?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1360,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Validate Request').item.json.csv_url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true
+            }
+          }
+        }
+      },
+      "id": "b96da904-1b8a-444e-844c-57ad5cac49d9",
+      "name": "Download CSV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1640,
+        150
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Google Sheets compartido por enlace: usa la URL .../export?format=csv&gid=<hoja>. Si la hoja es privada, sustituye este nodo por el nodo Google Sheets con credencial."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "  const req = $('Validate Request').first().json;\n  const tenant = $('Resolve Tenant').first().json;\n  const bad = (status, error) => ({ json: { ok: false, status, error } });\n  if (!tenant.tenant_id) return bad(404, 'Aliado no encontrado o inactivo');\n\n  let text = req.csv;\n  if (req.csv_url) {\nconst d = $input.first().json;\nif (d.error || typeof d.data !== 'string') return bad(502, 'No se pudo descargar el CSV: ' + String((d.error && (d.error.message || d.error)) || 'respuesta vacia'));\ntext = d.data;\n  }\n  text = String(text || '').replace(/^\\uFEFF/, '');\n\n  // --- parser CSV (comillas, delimitador , o ;)\n  const firstLine = text.split(/\\r?\\n/)[0] || '';\n  const delim = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ';' : ',';\n  const rows = []; let row = []; let cur = ''; let q = false;\n  for (let i = 0; i < text.length; i++) {\nconst c = text[i];\nif (q) {\n  if (c === '\"' && text[i + 1] === '\"') { cur += '\"'; i++; } else if (c === '\"') q = false; else cur += c;\n} else if (c === '\"') q = true;\nelse if (c === delim) { row.push(cur); cur = ''; }\nelse if (c === '\\n') { row.push(cur); rows.push(row); row = []; cur = ''; }\nelse if (c !== '\\r') cur += c;\n  }\n  if (cur.length || row.length) { row.push(cur); rows.push(row); }\n  if (rows.length < 2) return bad(400, 'El CSV no tiene filas de datos');\n  if (rows.length > 5001) return bad(400, 'Maximo 5000 productos por carga');\n\n  const norm = (s) => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');\n  const ALIAS = { sku: 'sku', codigo: 'sku', referencia: 'sku', name: 'name', nombre: 'name', producto: 'name', description: 'description', descripcion: 'description',\nprice_cop: 'price_cop', precio: 'price_cop', precio_cop: 'price_cop', price: 'price_cop', category: 'category', categoria: 'category',\nfeatured: 'featured', destacado: 'featured', stock_status: 'stock_status', stock: 'stock_status', estado: 'stock_status', disponibilidad: 'stock_status' };\n  const header = rows[0].map(norm);\n  const cols = header.map((h) => ALIAS[h] || null);\n  for (const need of ['sku', 'name', 'price_cop']) if (!cols.includes(need)) return bad(400, `Falta la columna obligatoria \"${need}\". Columnas: ${header.join(', ')}`);\n\n  const parsePrice = (v) => {\nlet s = String(v || '').replace(/[^0-9.,]/g, '');\nif (!s) return NaN;\nif (/^\\d{1,3}(\\.\\d{3})+(,\\d+)?$/.test(s)) s = s.replace(/\\./g, '').replace(',', '.');\nelse if (/^\\d+,\\d{1,2}$/.test(s)) s = s.replace(',', '.');\nelse s = s.replace(/,/g, '');\nreturn Number(s);\n  };\n  const STOCK = { in_stock: 'in_stock', disponible: 'in_stock', si: 'in_stock', low_stock: 'low_stock', bajo: 'low_stock', pocas_unidades: 'low_stock',\nout_of_stock: 'out_of_stock', agotado: 'out_of_stock', no: 'out_of_stock', discontinued: 'discontinued', descontinuado: 'discontinued' };\n  const TRUE = new Set(['1', 'true', 'si', 'x', 'yes', 'y']);\n\n  const map = new Map(); const skipped = [];\n  for (let r = 1; r < rows.length; r++) {\nconst cells = rows[r];\nif (cells.every((c) => !String(c).trim())) continue;\nconst o = {}; const meta = {};\ncells.forEach((v, idx) => { const k = cols[idx]; if (k) o[k] = String(v).trim(); else if (header[idx] && String(v).trim()) meta[header[idx]] = String(v).trim(); });\nconst price = parsePrice(o.price_cop);\nif (!o.sku || !o.name || !Number.isFinite(price) || price < 0) { skipped.push({ line: r + 1, reason: 'sku/nombre/precio invalido', sku: o.sku || null }); continue; }\nmap.set(o.sku, {\n  sku: o.sku, name: o.name, description: o.description || null, price_cop: price, category: o.category || null,\n  featured: TRUE.has(norm(o.featured)), stock_status: STOCK[norm(o.stock_status)] || 'in_stock', metadata: meta,\n});\n  }\n  if (!map.size) return bad(400, 'Ninguna fila valida. Primeras filas omitidas: ' + JSON.stringify(skipped.slice(0, 5)));\n  return { json: { ok: true, tenant_id: tenant.tenant_id, business_name: tenant.business_name, mode: req.mode, rows: [...map.values()], skipped: skipped.slice(0, 20), skipped_total: skipped.length } };"
+      },
+      "id": "3df645c1-5dfc-48be-8a04-c841c6adece4",
+      "name": "Parse & Validate CSV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bea5b0d2-e8ef-493d-87e7-8f998080e1f9",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8a1c5632-5940-428e-8428-a47526d9bcf0",
+      "name": "Rows Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH input AS (\n  SELECT * FROM jsonb_to_recordset($2::jsonb)\n    AS r(sku text, name text, description text, price_cop numeric, category text, featured boolean, stock_status text, metadata jsonb)\n), up AS (\n  INSERT INTO catalog_items (tenant_id, sku, name, description, price_cop, category, featured, stock_status, metadata)\n  SELECT $1::uuid, sku, name, description, price_cop, category, COALESCE(featured, false),\n         COALESCE(stock_status, 'in_stock'), COALESCE(metadata, '{}'::jsonb)\n    FROM input\n  ON CONFLICT (tenant_id, sku) DO UPDATE\n     SET name = EXCLUDED.name, description = EXCLUDED.description, price_cop = EXCLUDED.price_cop,\n         category = EXCLUDED.category, featured = EXCLUDED.featured, stock_status = EXCLUDED.stock_status,\n         metadata = EXCLUDED.metadata\n  RETURNING (xmax = 0) AS inserted\n), gone AS (\n  UPDATE catalog_items ci SET stock_status = 'discontinued'\n   WHERE ci.tenant_id = $1::uuid AND $3::boolean AND ci.stock_status <> 'discontinued'\n     AND ci.sku NOT IN (SELECT sku FROM input)\n  RETURNING 1\n), ev AS (\n  INSERT INTO analytics_events (tenant_id, event_type, payload)\n  VALUES ($1::uuid, 'catalog_loaded', jsonb_build_object('rows', jsonb_array_length($2::jsonb), 'mode', CASE WHEN $3::boolean THEN 'sync' ELSE 'upsert' END))\n  RETURNING 1\n)\nSELECT (SELECT count(*) FROM up WHERE inserted)     AS inserted,\n       (SELECT count(*) FROM up WHERE NOT inserted) AS updated,\n       (SELECT count(*) FROM gone)                  AS discontinued",
+        "options": {
+          "queryReplacement": "={{ [$json.tenant_id, JSON.stringify($json.rows), String($json.mode === 'sync')] }}"
+        }
+      },
+      "id": "cea58474-64b6-4eb5-8976-1663f8eb11f3",
+      "name": "Upsert Catalog",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2480,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "__CRED_ID:Postgres account__",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "  const p = $('Parse & Validate CSV').first().json;\n  const r = $input.first().json;\n  return { json: { ok: true, tenant_id: p.tenant_id, business_name: p.business_name, mode: p.mode,\ninserted: Number(r.inserted), updated: Number(r.updated), discontinued: Number(r.discontinued),\nskipped_total: p.skipped_total, skipped_sample: p.skipped } };"
+      },
+      "id": "692eef52-3916-4a1d-87a1-70e73969e909",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2760,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "6269a4de-f241-4727-89cd-ed74df7c61e1",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3040,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Catalog Load": {
+      "main": [
+        [
+          {
+            "node": "Validate Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Request": {
+      "main": [
+        [
+          {
+            "node": "Request OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request OK?": {
+      "main": [
+        [
+          {
+            "node": "Resolve Tenant",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Tenant": {
+      "main": [
+        [
+          {
+            "node": "Has CSV URL?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has CSV URL?": {
+      "main": [
+        [
+          {
+            "node": "Download CSV",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse & Validate CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download CSV": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate CSV": {
+      "main": [
+        [
+          {
+            "node": "Rows Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows Valid?": {
+      "main": [
+        [
+          {
+            "node": "Upsert Catalog",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Catalog": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Bogota",
+    "errorWorkflow": "__WORKFLOW_ID:06_error_monitor__"
+  }
+}

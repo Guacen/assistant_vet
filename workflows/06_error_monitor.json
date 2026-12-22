@@ -1,0 +1,160 @@
+{
+  "name": "WA 06 - Error Monitor",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "06a89c62-5c4c-4152-8b0d-71b3ca0b52c2",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "  const e = $json;\n  const ex = e.execution || {};\n  const err = ex.error || {};\n  return { json: {\nworkflow_id: String((e.workflow && e.workflow.id) || ''),\nworkflow_name: (e.workflow && e.workflow.name) || '',\nexecution_id: String(ex.id || ''),\nnode_name: ex.lastNodeExecuted || (err.node && err.node.name) || '',\nmessage: String(err.message || 'error desconocido').slice(0, 2000),\nstack: String(err.stack || '').slice(0, 4000),\npayload: { url: ex.url || null, mode: ex.mode || null },\nalert_text: `ERROR en \"${(e.workflow && e.workflow.name) || '?'}\" (nodo: ${ex.lastNodeExecuted || '?'}): ${String(err.message || '').slice(0, 300)}${ex.url ? '\\n' + ex.url : ''}`,\n  } };"
+      },
+      "id": "2d220f9a-0968-4d7f-8c92-e12c46adda8a",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO error_logs (workflow_id, workflow_name, execution_id, node_name, message, stack, payload)\nVALUES ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::jsonb)\nRETURNING id AS error_log_id",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow_id, $json.workflow_name, $json.execution_id, $json.node_name, $json.message, $json.stack, JSON.stringify($json.payload)] }}"
+        }
+      },
+      "id": "b048d615-1b59-4d2b-8a35-8867c425696c",
+      "name": "Log Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        800,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "__CRED_ID:Postgres account__",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "10cc6711-5397-4f27-8252-7aa53e4e16fb",
+              "leftValue": "={{ !!$env.ALERT_WEBHOOK_URL }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "729e0c1c-8388-411f-8eec-230cbca51a03",
+      "name": "Alert Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1080,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ALERT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('Format Error').item.json.alert_text, content: $('Format Error').item.json.alert_text }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "1312c6d9-cb9f-4d8c-8c3c-30803615fb6e",
+      "name": "Send Alert (placeholder)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        240
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "PLACEHOLDER: define ALERT_WEBHOOK_URL (Slack/Discord/Telegram bridge...). Envia \"text\" (Slack) y \"content\" (Discord)."
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error": {
+      "main": [
+        [
+          {
+            "node": "Alert Configured?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Alert (placeholder)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Bogota"
+  }
+}
