@@ -1,0 +1,26 @@
+# Secretos y credenciales (NUNCA versionar)
+.env
+.env.*
+!.env.example
+.mcp.json
+*.key
+*.pem
+*.p12
+*.pfx
+secrets/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Salidas locales
+*.log
+tmp/
+.tmp/

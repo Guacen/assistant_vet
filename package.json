@@ -1,0 +1,14 @@
+{
+  "name": "assistant-vet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plataforma multi-tenant (max. 10 aliados) de atencion por WhatsApp sobre n8n + PostgreSQL",
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "build:workflows": "node scripts/build-workflows.js",
+    "validate": "node scripts/n8n-sync.js --dry-run",
+    "n8n:check": "node scripts/n8n-sync.js --check",
+    "n8n:sync": "node scripts/n8n-sync.js",
+    "n8n:deploy": "node scripts/n8n-sync.js --activate"
+  }
+}
