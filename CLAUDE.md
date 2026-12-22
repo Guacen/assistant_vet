@@ -86,7 +86,7 @@ Los aliados reales se crean con `INSERT INTO tenants (...)` usando su `phone_num
    (Si editas un workflow en la UI de n8n y lo exportas, vuelve a llevar el cambio a la fuente `.js` o reemplaza el JSON conscientemente.)
 2. Valida sin red: `node scripts/n8n-sync.js --dry-run` (estructura, conexiones, sintaxis JS de nodos Code, expresiones).
 3. Conectividad: `node scripts/n8n-sync.js --check` (`GET /api/v1/workflows`).
-4. Despliega: `node scripts/n8n-sync.js` (crea/actualiza por nombre, resuelve `__WORKFLOW_ID:*__` y `__CRED_ID:*__`) y con `--activate` activa todo salvo el sub-workflow 02. `--only 01_ingest_multimodal` limita a uno.
+4. Despliega: `node scripts/n8n-sync.js` (crea/actualiza por nombre, resuelve `__WORKFLOW_ID:*__` y `__CRED_ID:*__`) y con `--activate` activa todo (el sub-workflow 02 antes que el 01, que lo referencia). `--only 01_ingest_multimodal` limita a uno.
 5. Credenciales: el script toma los IDs de `N8N_CRED_ID_REDIS_ACCOUNT` / `N8N_CRED_ID_POSTGRES_ACCOUNT` o los descubre de workflows existentes. Si no los halla, deja el nodo sin credencial y avisa: asignala en la UI.
 6. Prueba antes de Meta: `scripts/test-webhook.sh verify|text|audio|image|burst`.
 

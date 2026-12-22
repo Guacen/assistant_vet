@@ -6,7 +6,7 @@
  *   node scripts/n8n-sync.js --dry-run          # solo valida (sin red, no requiere API key)
  *   node scripts/n8n-sync.js --check            # prueba conectividad: GET /api/v1/workflows
  *   node scripts/n8n-sync.js                    # crea/actualiza los 6 workflows (por nombre)
- *   node scripts/n8n-sync.js --activate         # ademas los activa (excepto el sub-workflow 02)
+ *   node scripts/n8n-sync.js --activate         # ademas los activa (el 02 antes que el 01)
  *   node scripts/n8n-sync.js --only 01_ingest_multimodal
  *
  * Variables (.env o entorno): N8N_API_URL, N8N_API_KEY,
@@ -27,8 +27,8 @@ const opt = (n, d) => { const i = args.indexOf(`--${n}`); return i >= 0 && args[
 const ROOT = path.join(__dirname, '..');
 const DIR = path.resolve(ROOT, opt('dir', 'workflows'));
 const ONLY = opt('only', null);
-const NO_ACTIVATE = new Set(['02_agent_tenant_core']); // sub-workflow: se invoca con Execute Workflow
-const ACTIVATE_ORDER = ['06_error_monitor', '03_catalog_loader', '01_ingest_multimodal', '04_launch_campaigns', '05_market_intel_reports'];
+// n8n 2.x exige publicar el sub-workflow 02 antes de activar el 01 que lo referencia
+const ACTIVATE_ORDER = ['06_error_monitor', '02_agent_tenant_core', '03_catalog_loader', '01_ingest_multimodal', '04_launch_campaigns', '05_market_intel_reports'];
 
 try { process.loadEnvFile(path.join(ROOT, '.env')); } catch (e) { /* .env opcional */ }
 const BASE = (process.env.N8N_API_URL || '').replace(/\/+$/, '');
@@ -209,7 +209,7 @@ async function listWorkflows() {
 
   if (flag('activate')) {
     for (const stem of ACTIVATE_ORDER) {
-      if (!wfIds[stem] || NO_ACTIVATE.has(stem) || !items.some((i) => i.stem === stem)) continue;
+      if (!wfIds[stem] || !items.some((i) => i.stem === stem)) continue;
       try { await api('POST', `/workflows/${wfIds[stem]}/activate`, {}); log(`▶ activado  ${stem}`); }
       catch (x) { warn(`No se pudo activar ${stem}: ${x.message}`); }
     }
